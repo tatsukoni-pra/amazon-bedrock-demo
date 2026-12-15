@@ -7,14 +7,9 @@ AWS Billing and Cost Management の **AI コスト管理（AI cost governance）
 ## 検証の構成
 
 | 役割 | アカウント | 説明 |
-|---|---|---|
+| --- | --- | --- |
 | 管理アカウント | `1111111111111111` | 組織（`o-g7g85kxvr7`）を作成。AI 予算をここで作る。**ブロックの対象外** |
-| メンバーアカウント | `00000000000`（tatsukoni-sandbox） | Bedrock を呼び出す側。**ブロックの対象** |
-
-CLI のプロファイル：
-
-- `tatsukoni`：管理アカウント（IAM ユーザーのアクセスキー）
-- `tatsukoni-sandbox`：メンバーアカウント（`tatsukoni` から `OrganizationAccountAccessRole` に切り替える）
+| メンバーアカウント | `00000000000` | Bedrock を呼び出す側。**ブロックの対象** |
 
 ---
 
@@ -29,27 +24,28 @@ CLI のプロファイル：
 
 ```bash
 # 組織を作る（すべての機能。SCP を使うために必要）
-aws organizations create-organization --feature-set ALL --profile tatsukoni
+aws organizations create-organization --feature-set ALL
 
 # メンバーアカウントを作る（未使用のメールアドレスが必要）
-aws organizations create-account --email <メールアドレス> --account-name tatsukoni-sandbox --profile tatsukoni
+aws organizations create-account --email <メールアドレス> --account-name <アカウント名>
 ```
 
-メンバーアカウントにアクセスするためのプロファイル（`~/.aws/config`）：
-
-```ini
-[profile tatsukoni-sandbox]
-role_arn = arn:aws:iam::00000000000:role/OrganizationAccountAccessRole
-source_profile = tatsukoni
-region = ap-northeast-1
-```
+メンバーアカウントは、管理アカウントから `OrganizationAccountAccessRole`（組織が自動で作る管理者ロール）に切り替えて操作する。
 
 ### 2. 組織のルートで SCP を有効にする（重要）
 
 **予算を作る前に有効にしておく。** 予算を作っても、SCP は自動では有効にならない。無効のままだと、ブロックのアクションが `EXECUTION_FAILURE` になる。
 
+AWS の公式ドキュメント（[Blocking Amazon Bedrock usage with AI budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-action-block-bedrock.html)）の「Requirements」にも、前提条件として次のように書かれている。
+
+> Your organization has all features turned on, and service control policies (SCPs) are turned on for the organization root.
+
+（組織ですべての機能が有効になっていて、組織のルートで SCP が有効になっていること。）
+
+AWS Budgets が自動で行うのは、サービスにリンクされたロールと SCP の作成だけ。SCP の機能そのものは、利用者が先に有効にしておく必要がある。
+
 ```bash
-aws organizations enable-policy-type --root-id <ルート ID> --policy-type SERVICE_CONTROL_POLICY --profile tatsukoni
+aws organizations enable-policy-type --root-id <ルート ID> --policy-type SERVICE_CONTROL_POLICY
 ```
 
 ルート ID は `aws organizations list-roots` で確認できる。有効にすると `FullAWSAccess` が自動で付くので、有効にしただけでは何も制限されない。
@@ -59,7 +55,7 @@ aws organizations enable-policy-type --root-id <ルート ID> --policy-type SERV
 新しいアカウントでは、すぐに Claude を使えないことがある。
 
 | 問題 | 対処 |
-|---|---|
+| --- | --- |
 | `Your account is currently being verified` | アカウント作成後の認証待ち。2 時間ほどで解消 |
 | `Model use case details have not been submitted` | Anthropic の利用目的フォームを提出する（下記） |
 | Claude 5 系が `is not available for this account`（クォータが 0） | 新しいアカウント向けの制限。Service Quotas では申請できない（初期値以下は申請不可）。AWS サポートに問い合わせる |
@@ -67,7 +63,7 @@ aws organizations enable-policy-type --root-id <ルート ID> --policy-type SERV
 **Anthropic の利用目的フォーム**は、**管理アカウントで提出するとメンバーアカウントにも引き継がれた。** コンソールのボタンが見つからなかったため、CLI で提出した。
 
 ```bash
-aws bedrock put-use-case-for-model-access --region ap-northeast-1 --profile tatsukoni \
+aws bedrock put-use-case-for-model-access --region ap-northeast-1 \
   --form-data "$(printf '%s' '{"companyName":"...","companyWebsite":"https://...","intendedUsers":"0","industryOption":"Technology","otherIndustryOption":"","useCases":"..."}' | base64)"
 ```
 
@@ -78,7 +74,7 @@ aws bedrock put-use-case-for-model-access --region ap-northeast-1 --profile tats
 Billing and Cost Management → 予算 → **AI コスト**のタブから作成した。予算名は `test-block-alert-sandbox`。
 
 | 項目 | 設定 | 理由 |
-|---|---|---|
+| --- | --- | --- |
 | 対象アカウント | `00000000000` | ブロックしたいメンバーアカウント |
 | Identities | **Don't select identities** | 個別のユーザー・ロールを選ぶと、通知だけになる |
 | Additional filters | **何も追加しない** | フィルターを付けると、通知だけになる |
@@ -97,10 +93,10 @@ Billing and Cost Management → 予算 → **AI コスト**のタブから作成
 ```bash
 # ブロックのアクションの状態（STANDBY になっていれば待機中）
 aws budgets describe-budget-actions-for-budget --account-id 1111111111111111 \
-  --budget-name test-block-alert-sandbox --profile tatsukoni
+  --budget-name test-block-alert-sandbox
 
 # AWS Budgets が作った SCP（名前は AwsBudgets-<アクション ID>）
-aws organizations list-policies --filter SERVICE_CONTROL_POLICY --profile tatsukoni
+aws organizations list-policies --filter SERVICE_CONTROL_POLICY
 ```
 
 ---
@@ -143,7 +139,7 @@ AWS Budgets は、**SCP の中身を書き換えて**ブロックのオンとオ
 
 正常時：
 
-```
+```text
 $ aws bedrock-runtime converse \
 --model-id jp.anthropic.claude-sonnet-4-6 \
 --messages '[{"role":"user","content":[{"text":"こんにちは。1 行で自己紹介して"}]}]' \
@@ -165,7 +161,7 @@ $ aws bedrock-runtime converse \
 
 拒否されたときのエラー：
 
-```
+```text
 $ aws bedrock-runtime converse \
 --model-id jp.anthropic.claude-sonnet-4-6 \
 --messages '[{"role":"user","content":[{"text":"こんにちは。1 行で自己紹介して"}]}]' \
@@ -182,7 +178,7 @@ with an explicit deny in a service control policy: arn:aws:organizations::111111
 ### 発動までの時間（実測）
 
 | 時刻 | 出来事 |
-|---|---|
+| --- | --- |
 | 19:23〜19:30 | Claude Sonnet 4.6 を 10 回呼び出した（1 回あたり出力 4,000 トークン） |
 | 19:29 ごろ | 実際の利用額が $0.50 を超えたとみられる |
 | 19:31:27 | SCP は待機中のまま |
@@ -209,7 +205,7 @@ with an explicit deny in a service control policy: arn:aws:organizations::111111
 `aws budgets execute-budget-action` の実行タイプによって、次のように動いた。
 
 | 実行タイプ | 動き |
-|---|---|
+| --- | --- |
 | `RETRY_BUDGET_ACTION` | **利用額に関係なく、その場でブロックを発動する**（失敗したアクションのやり直し＝ブロックの実行） |
 | `REVERSE_BUDGET_ACTION` | ブロックを取り消す。SCP は待機中の中身に戻る。状態は `REVERSE_SUCCESS` |
 | `RESET_BUDGET_ACTION` | アクションを待機状態（`STANDBY`）に戻す |
@@ -220,7 +216,7 @@ with an explicit deny in a service control policy: arn:aws:organizations::111111
 
 ### アクションの状態の移り変わり（今回）
 
-```
+```text
 EXECUTION_FAILURE（SCP が無効）
   → RETRY → EXECUTION_SUCCESS（ブロック中）
   → REVERSE → REVERSE_SUCCESS
@@ -239,6 +235,8 @@ EXECUTION_FAILURE（SCP が無効）
 
 ## 参考
 
+- [Blocking Amazon Bedrock usage with AI budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-action-block-bedrock.html)（ブロックの前提条件）
+- [Service-linked roles for Budgets actions](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-actions-SLR.html)
 - [Announcing AI cost governance in AWS Billing and Cost Management](https://aws.amazon.com/blogs/aws-cloud-financial-management/ai-cost-governance/)
 - [AI cost governance](https://aws.amazon.com/aws-cost-management/ai-cost-governance/)
 - [Managing your costs with AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html)
